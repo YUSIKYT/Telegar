@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Telegram Clone (Serverless)</title>
+    <title>Telegram Clone (Accounts)</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         body {
@@ -40,22 +40,38 @@
             background: #212d3b;
             border-radius: 10px;
         }
+        #auth-overlay {
+            background-color: rgba(14, 22, 33, 0.95);
+            z-index: 100;
+        }
     </style>
 </head>
 <body class="h-screen flex flex-col">
 
+    <!-- Auth Overlay (Создание аккаунта) -->
+    <div id="auth-overlay" class="fixed inset-0 flex items-center justify-center hidden">
+        <div class="bg-[#17212b] p-8 rounded-2xl shadow-2xl w-80 text-center">
+            <h2 class="text-xl font-bold mb-4">Создать аккаунт</h2>
+            <input type="text" id="username-input" placeholder="Ваше имя" 
+                   class="w-full bg-[#242f3d] border-none outline-none p-3 rounded-lg text-white mb-4">
+            <button id="save-profile-btn" class="w-full bg-blue-500 hover:bg-blue-600 p-3 rounded-lg font-bold transition-colors">
+                Войти в чат
+            </button>
+        </div>
+    </div>
+
     <!-- Header -->
     <header class="bg-[#17212b] p-4 flex items-center justify-between shadow-md">
         <div class="flex items-center space-x-4">
-            <div class="w-10 h-10 bg-blue-500 rounded-full flex items-center justify-center font-bold text-xl">
-                G
+            <div id="user-avatar" class="w-10 h-10 bg-blue-500 rounded-full flex items-center justify-center font-bold text-xl uppercase">
+                ?
             </div>
             <div>
-                <h1 class="font-bold">Глобальный чат</h1>
+                <h1 class="font-bold" id="chat-title">Глобальный чат</h1>
                 <p class="text-xs text-blue-400" id="status-text">Подключение...</p>
             </div>
         </div>
-        <div class="text-sm text-gray-400" id="user-id-display"></div>
+        <div class="text-sm text-gray-400" id="user-display-name"></div>
     </header>
 
     <!-- Chat Area -->
@@ -78,11 +94,21 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, addDoc, query, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, collection, addDoc, doc, getDoc, setDoc, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        // Данные окружения
-        const firebaseConfig = JSON.parse(__firebase_config);
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'telegram-clone-demo';
+        // Настройки для GitHub и локальной работы
+        // Если вы деплоите на GitHub, замените пустой объект в defaultConfig на ваши данные из Firebase Console
+        const defaultConfig = {
+            apiKey: "ВАШ_API_KEY",
+            authDomain: "ВАШ_PROJECT_ID.firebaseapp.com",
+            projectId: "ВАШ_PROJECT_ID",
+            storageBucket: "ВАШ_PROJECT_ID.appspot.com",
+            messagingSenderId: "ВАШ_SENDER_ID",
+            appId: "ВАШ_APP_ID"
+        };
+
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : defaultConfig;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'github-telegram-clone';
 
         // Инициализация
         const app = initializeApp(firebaseConfig);
@@ -90,15 +116,20 @@
         const db = getFirestore(app);
 
         let currentUser = null;
+        let userData = null;
 
         // Элементы интерфейса
         const messagesList = document.getElementById('messages-list');
         const messageInput = document.getElementById('message-input');
         const sendBtn = document.getElementById('send-btn');
         const statusText = document.getElementById('status-text');
-        const userIdDisplay = document.getElementById('user-id-display');
+        const userDisplayName = document.getElementById('user-display-name');
+        const authOverlay = document.getElementById('auth-overlay');
+        const usernameInput = document.getElementById('username-input');
+        const saveProfileBtn = document.getElementById('save-profile-btn');
+        const userAvatar = document.getElementById('user-avatar');
 
-        // Авторизация (Правило 3)
+        // Авторизация
         async function initAuth() {
             try {
                 if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
@@ -108,34 +139,70 @@
                 }
             } catch (error) {
                 console.error("Auth Error:", error);
-                statusText.innerText = "Ошибка входа";
+                statusText.innerText = "Ошибка входа. Проверьте конфиг Firebase.";
             }
         }
 
-        onAuthStateChanged(auth, (user) => {
+        onAuthStateChanged(auth, async (user) => {
             if (user) {
                 currentUser = user;
-                userIdDisplay.innerText = `ID: ${user.uid.substring(0, 8)}`;
-                statusText.innerText = "в сети";
-                loadMessages();
+                await checkUserProfile();
             }
         });
+
+        // Проверка наличия профиля пользователя
+        async function checkUserProfile() {
+            if (!currentUser) return;
+            
+            const userDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'profile', 'info');
+            const userDoc = await getDoc(userDocRef);
+
+            if (userDoc.exists()) {
+                userData = userDoc.data();
+                setupUIForUser();
+            } else {
+                authOverlay.classList.remove('hidden');
+            }
+        }
+
+        // Сохранение профиля
+        saveProfileBtn.addEventListener('click', async () => {
+            const name = usernameInput.value.trim();
+            if (!name || !currentUser) return;
+
+            const userDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'profile', 'info');
+            const newUserData = {
+                displayName: name,
+                createdAt: serverTimestamp()
+            };
+
+            try {
+                await setDoc(userDocRef, newUserData);
+                userData = newUserData;
+                authOverlay.classList.add('hidden');
+                setupUIForUser();
+            } catch (error) {
+                console.error("Profile Save Error:", error);
+            }
+        });
+
+        function setupUIForUser() {
+            userDisplayName.innerText = userData.displayName;
+            userAvatar.innerText = userData.displayName.charAt(0);
+            statusText.innerText = "в сети";
+            loadMessages();
+        }
 
         // Загрузка сообщений
         function loadMessages() {
             if (!currentUser) return;
 
-            // Путь к коллекции (Правило 1)
             const messagesRef = collection(db, 'artifacts', appId, 'public', 'data', 'messages');
             
-            // Простой запрос (Правило 2)
             onSnapshot(messagesRef, (snapshot) => {
                 const messages = [];
                 snapshot.forEach(doc => messages.push(doc.data()));
-                
-                // Сортировка в памяти (т.к. нельзя orderBy в простых индексах)
                 messages.sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
-
                 renderMessages(messages);
             }, (error) => {
                 console.error("Firestore Error:", error);
@@ -152,7 +219,7 @@
                 const time = msg.createdAt ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : '...';
                 
                 div.innerHTML = `
-                    <div class="text-xs text-blue-300 mb-1 ${isMine ? 'hidden' : ''}">${msg.senderId.substring(0, 5)}</div>
+                    <div class="text-xs font-bold text-blue-300 mb-1 ${isMine ? 'hidden' : ''}">${escapeHTML(msg.senderName || 'Аноним')}</div>
                     <div class="text-sm">${escapeHTML(msg.text)}</div>
                     <div class="text-[10px] text-right text-gray-400 mt-1">${time}</div>
                 `;
@@ -164,7 +231,7 @@
         // Отправка сообщения
         async function sendMessage() {
             const text = messageInput.value.trim();
-            if (!text || !currentUser) return;
+            if (!text || !currentUser || !userData) return;
 
             messageInput.value = '';
             
@@ -173,6 +240,7 @@
                 await addDoc(messagesRef, {
                     text: text,
                     senderId: currentUser.uid,
+                    senderName: userData.displayName,
                     createdAt: serverTimestamp()
                 });
             } catch (error) {
@@ -186,13 +254,11 @@
             return p.innerHTML;
         }
 
-        // Слушатели событий
         sendBtn.addEventListener('click', sendMessage);
         messageInput.addEventListener('keypress', (e) => {
             if (e.key === 'Enter') sendMessage();
         });
 
-        // Запуск
         initAuth();
 
     </script>
